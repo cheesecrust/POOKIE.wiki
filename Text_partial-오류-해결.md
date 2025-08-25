@@ -3,27 +3,81 @@
 ## 개요
 POOKIE 게임 서버에서 WebSocket 메시지 전송의 안정성과 성능을 개선하기 위한 MessageSenderManager의 발전 과정을 기록합니다.
 
-## 1단계: 초기 문제점 인식 (2025.08.08)
+## 1단계: 초기 문제점 인식
 
 ### 문제 상황
-- **text_partial 오류**: WebSocket에서 대용량 JSON 메시지 전송 시 메시지가 분할되어 전송되는 문제
+
+#### 발생하는 문제들
+1. **메시지 순서 꼬임**: 동시 전송 시 다른 메시지의 프레임들이 섞임
+   ```
+   Thread A: [TEXT] {"type":"MOVE"...
+   Thread B: [TEXT] {"type":"CHAT"...  <- 문제 발생!
+   Thread A: [CONT] ...fin=true}
+   Thread B: [CONT] ...fin=true}
+   ```
+
+2. **text_partial 에러**: WebSocket 클라이언트에서 발생하는 실제 에러
+   ```javascript
+   // 클라이언트에서 발생하는 에러
+   WebSocket connection error: text_partial
+   // 또는
+   JSON.parse() error: Unexpected token at position X
+   // 불완전한 JSON: {"type":"GAME_START","payload":{"room":"12345","play
+   ```
+
+3. **메시지 유실 및 중복**: 
+   - 클라이언트가 불완전한 메시지를 받고 연결 재시도
+   - 서버가 같은 메시지를 다시 전송하여 중복 처리
+   - 게임 상태 동기화 실패
+
+
+4. **WSS 암호화 추가 분할**: TLS 레이어에서의 추가적인 패킷 분할로 문제 악화
+
+#### 실제 발생 상황
+- **게임 상태 브로드캐스트**: 6명 플레이어 정보 + 타이머
+- **그림 데이터 전송**: Canvas 좌표 배열 데이터 (500B-2KB)  
+- **채팅 + 게임 이벤트 동시 발생**: 여러 메시지가 겹치면서 분할 충돌
+
+### 추가 문제점
 - **동시성 문제**: 여러 스레드가 동시에 같은 WebSocket 세션으로 메시지 전송 시 메시지 꼬임 현상
 - **WSS 암호화 오버헤드**: HTTPS/WSS 환경에서 TLS 레이어에서의 추가적인 메시지 분할
 
-### 기존 방식의 한계
+### 해결 방안 검토
+
+**방안 1: 직접 동기화 방식**
 ```java
-// 기존: 직접 동기화 방식
 synchronized(session) {
     session.sendMessage(new TextMessage(payload));
 }
 ```
-- 전송 실패 시 재시도 불가
-- 메시지 순서 보장 어려움
-- 네트워크 지연 시 전체 스레드 블로킹
+- ✅ 구현 단순
+- ❌ 전송 실패 시 재시도 불가
+- ❌ 메시지 순서 보장 어려움
+- ❌ 네트워크 지연 시 전체 스레드 블로킹
+- ❌ text_partial 문제 근본 해결 불가
+
+**방안 2: 메시지 큐 방식 (채택)**
+```java
+// 각 방별 독립 큐 + 전용 송신 스레드
+Map<String, ArrayDeque<SendMessageDto>> sendMessage;
+Thread senderThread;
+```
+- ✅ 비동기 처리로 성능 향상
+- ✅ 메시지 순서 보장 가능
+- ✅ 재시도 메커니즘 구현 가능
+- ✅ text_partial 문제 효과적 해결
+- ❌ 구현 복잡도 증가
 
 ## 2단계: 메시지 큐 도입
 
-### 해결 방안
+### 최종 선택: 메시지 큐 방식
+동기화 vs 메시지 큐 검토 결과, **메시지 큐 방식을 선택**한 이유:
+
+1. **text_partial 근본 해결**: WSS 암호화 환경에서 순서 보장이 핵심
+2. **확장성**: 향후 재시도, 우선순위 등 고급 기능 추가 가능
+3. **성능**: 네트워크 I/O와 비즈니스 로직 분리로 전체적인 성능 향상
+
+### 구현 방안
 - 각 방(Room)별로 독립적인 메시지 큐 도입
 - 전용 송신 스레드를 통한 비동기 메시지 처리
 
@@ -69,7 +123,7 @@ if (!hasMessage) {
 }
 ```
 
-## 4단계: 재시도 메커니즘 구현 (2025.08.25)
+## 4단계: 재시도 메커니즘 구현
 
 ### 문제점 발견
 기존 재시도 로직의 치명적 결함:
@@ -142,19 +196,6 @@ public boolean isInvalid(WebSocketSession session) {
 ✅ **관찰성**: 상세한 로그로 문제 추적 용이  
 ✅ **튜닝 가능성**: 재시도 횟수/간격 동적 조정
 
-## 성능 지표
-
-### 처리량 개선
-- **1단계 (동기화)**: ~100 msg/sec, 높은 지연
-- **2단계 (기본 큐)**: ~1,000 msg/sec, 낮은 지연
-- **3단계 (최적화)**: ~5,000 msg/sec, 최적 CPU 사용률
-- **4단계 (재시도)**: ~5,000 msg/sec + 99.9% 메시지 전달 보장
-
-### 메모리 사용량
-- 방당 평균 큐 크기: 10-50 메시지 (일반적)
-- 피크 시간 큐 크기: 100-200 메시지
-- 메모리 오버헤드: 무시할 수 있는 수준
-
 ## 향후 개선 방안
 
 ### 1. 동적 재시도 정책
@@ -186,12 +227,3 @@ MessageSenderManager의 발전 과정을 통해 다음을 달성했습니다:
 4. **성능 최적화**: 비동기 처리와 효율적인 자원 사용
 
 이러한 단계적 개선을 통해 POOKIE 게임 서버의 WebSocket 통신이 안정적이고 고성능으로 동작할 수 있게 되었습니다.
-
-## 관련 파일
-
-- `MessageSenderManager.java`: 핵심 메시지 송신 관리자
-- `SendMessageDto.java`: 메시지 DTO 및 재시도 로직
-- `OnlinePlayerManager.java`: 세션 관리 및 유효성 검증
-- `GameServerHandler.java`: WebSocket 메시지 핸들러
-- `MessageSenderManagerTest.java`: 단위 테스트
-- `MessageSenderManagerPerformanceTest.java`: 성능 테스트
