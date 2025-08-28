@@ -17,7 +17,7 @@ return inventoryItemRepository.findAllByUserAccountIdx(userAccounts.getId()).str
 `InventoryItemResponseDto.fromEntity()` 메서드에서 각 InventoryItem의 `storeItem` 필드에 접근할 때마다 개별 쿼리가 실행되어 N+1 문제가 발생했습니다.
 
 ### 실행 쿼리 분석
-**기존 방식 (N+1 문제 발생)**:
+**기존 방식 (N+1 문제 발생)**
 ```sql
 -- 1번째 쿼리: 인벤토리 아이템 목록 조회
 SELECT * FROM inventory WHERE user_account_idx = ?
@@ -111,7 +111,7 @@ void testGetAllInventoryItems_NoN1Problem() {
 
 ## 결론
 
-JOIN FETCH를 통해 InventoryService의 N+1 문제를 성공적으로 해결했습니다. 이로 인해:
+JOIN FETCH를 통해 InventoryService의 N+1 문제를 성공적으로 해결했습니다. 이로 인해
 
 - ✅ **쿼리 횟수 최소화**: 아이템 개수와 무관하게 일정한 쿼리 수 유지
 - ✅ **성능 향상**: 데이터베이스 부하 감소 및 응답 시간 개선
