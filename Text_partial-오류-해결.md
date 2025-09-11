@@ -68,6 +68,7 @@ Thread senderThread;
 - ✅ 재시도 메커니즘 구현 가능
 - ✅ text_partial 문제 효과적 해결
 - ❌ 구현 복잡도 증가
+- ❌ read와 write가 동시에 발생하면 같은 err 발생
 
 ## 2단계: 메시지 큐 도입
 
