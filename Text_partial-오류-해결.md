@@ -55,6 +55,7 @@ synchronized(session) {
 - ❌ 메시지 순서 보장 어려움
 - ❌ 네트워크 지연 시 전체 스레드 블로킹
 - ❌ text_partial 문제 근본 해결 불가
+- ❌ read와 write가 동시에 발생하면 같은 err 발생
 
 **방안 2: 메시지 큐 방식 (채택)**
 ```java
